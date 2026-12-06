@@ -1,0 +1,50 @@
+<section class="form-section step-material-inputs" aria-label="投入材料"
+         data-sample-search-url="{% url 'search_linkable_samples' %}"
+         data-step-id="{{ step.id|default:'' }}">
+  <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+    <div class="section-title mb-0">投入材料</div>
+    <div class="d-flex flex-wrap gap-2">
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-add-material-input="raw">
+        <i class="bi bi-plus-lg" aria-hidden="true"></i> 原材料批次
+      </button>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-add-material-input="sample">
+        <i class="bi bi-plus-lg" aria-hidden="true"></i> 实验样品
+      </button>
+    </div>
+  </div>
+  <div class="text-danger mb-2" data-material-error role="alert" {% if not form.non_field_errors %}hidden{% endif %}>{{ form.non_field_errors }}</div>
+  <div class="table-responsive">
+    <table class="table table-sm table-bordered mb-2" id="raw-materials-table" style="min-width: 520px">
+      <thead class="table-light">
+        <tr>
+          <th scope="col" style="width: 13%">来源</th>
+          <th scope="col" style="width: 36%">材料 / 样品</th>
+          <th scope="col" style="width: 16%">用量</th>
+          <th scope="col" style="width: 13%">单位</th>
+          <th scope="col">备注</th>
+          <th scope="col"><span class="visually-hidden">操作</span></th>
+        </tr>
+      </thead>
+      <tbody data-material-rows>
+        {% for usage in step.raw_material_usages.all %}
+          {% include "experiment_flow/_step_material_row.html" with source="raw" %}
+        {% endfor %}
+        {% for usage in sample_usages %}
+          {% include "experiment_flow/_step_material_row.html" with source="sample" %}
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <template data-material-row-template="raw">{% include "experiment_flow/_step_material_row.html" with source="raw" %}</template>
+  <template data-material-row-template="sample">{% include "experiment_flow/_step_material_row.html" with source="sample" %}</template>
+  {% if form.remove_legacy_parents.field.queryset %}
+    <details>
+      <summary>历史前置步骤</summary>
+      <fieldset class="mt-2">
+        <legend class="fs-6">勾选要移除的关联</legend>
+        {{ form.remove_legacy_parents.errors }}
+        {{ form.remove_legacy_parents }}
+      </fieldset>
+    </details>
+  {% endif %}
+</section>

@@ -1,0 +1,44 @@
+{% load l10n %}
+<tr data-material-source="{{ source }}">
+  {% if source == "raw" %}
+    <td class="align-middle text-nowrap">原材料批次</td>
+    <td>
+      <select class="form-select form-select-sm raw-material-select" aria-label="原材料批次">
+        <option value=""></option>
+        {% if usage %}
+          <option value="{{ usage.raw_material_id }}" selected>{{ usage.raw_material.material_code }}-{{ usage.raw_material.batch_number }}{% if usage.raw_material.material_name %} · {{ usage.raw_material.material_name }}{% endif %}</option>
+        {% endif %}
+      </select>
+    </td>
+  {% else %}
+    <td class="align-middle text-nowrap">实验样品</td>
+    <td>
+      <select class="form-select form-select-sm input-sample-select" aria-label="实验样品">
+        <option value=""></option>
+        {% if usage %}
+          <option value="{{ usage.sample_id }}" selected>{{ usage.sample.sample_name }}{% if usage.sample.step.step_description %} · {{ usage.sample.step.step_description }}{% endif %}</option>
+        {% endif %}
+      </select>
+    </td>
+  {% endif %}
+  <td>
+    <input type="number" min="0.0001" step="0.0001" class="form-control form-control-sm raw-material-quantity"
+           aria-label="用量" value="{{ usage.quantity|default_if_none:''|unlocalize }}"
+           {% if source == "sample" %}placeholder="可选"{% endif %}>
+  </td>
+  <td>
+    <input type="text" maxlength="50" class="form-control form-control-sm raw-material-unit"
+           aria-label="单位" value="{{ usage.unit|default:'' }}"
+           {% if source == "raw" %}readonly{% else %}placeholder="可选"{% endif %}>
+  </td>
+  <td>
+    {% if source == "raw" %}
+      <input type="text" class="form-control form-control-sm raw-material-notes" aria-label="备注" value="{{ usage.notes|default:'' }}">
+    {% endif %}
+  </td>
+  <td class="text-center">
+    <button type="button" class="btn btn-sm btn-outline-danger" data-remove-material-input aria-label="移除投入材料">
+      <i class="bi bi-trash" aria-hidden="true"></i>
+    </button>
+  </td>
+</tr>

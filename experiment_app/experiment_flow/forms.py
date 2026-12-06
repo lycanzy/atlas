@@ -213,7 +213,7 @@ class ExperimentStepForm(forms.ModelForm):
         required=False,
         min_value=0,
         max_value=200,
-        initial=0,
+        initial=3,
         widget=forms.NumberInput(attrs={
             'class': 'form-control',
             'min': 0,
@@ -413,7 +413,8 @@ class ExperimentStepForm(forms.ModelForm):
 
     def clean_sample_count(self):
         sample_count = self.cleaned_data.get('sample_count')
-        sample_count = 0 if sample_count is None else sample_count
+        if sample_count is None:
+            return self.fields['sample_count'].initial
         if self.instance and self.instance.pk:
             current_count = self.instance.samples.filter(sample_number__isnull=False).count()
             if sample_count < current_count:

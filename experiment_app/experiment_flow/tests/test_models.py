@@ -167,6 +167,12 @@ class ModelTests(TestCase):
             [1, 2, 3],
         )
 
+        third_sample = step.samples.get(sample_number=3)
+        step.samples.get(sample_number=2).delete()
+        self.assertEqual(Sample.sync_for_step(step, 2), 2)
+        self.assertEqual(Sample.sync_for_step(step, 3), 3)
+        self.assertTrue(step.samples.filter(pk=third_sample.pk, sample_number=3).exists())
+
     def test_cell_normalizes_identifiers_and_allows_shared_package(self):
         exp = Project.objects.create(exp_name="TPR001", project=self.project, owner=self.user)
         project_experiment = Experiment.objects.create(experiment_code="AA", project=exp)

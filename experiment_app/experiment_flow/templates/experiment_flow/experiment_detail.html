@@ -1702,80 +1702,6 @@ function initializeCompletionTimeAutomation(form) {
     completedOnField.addEventListener('change', completeStepWhenTimeIsSet);
 }
 
-function initializeParentStepSelect(modalSelector) {
-    const $modal = $(modalSelector);
-    const $select = $modal.find('#id_parents');
-    if (!$select.length) return;
-
-    $select.select2({
-        theme: 'bootstrap-5',
-        dropdownParent: $modal,
-        dropdownCssClass: 'lineage-parent-dropdown',
-        width: '100%',
-        placeholder: '输入步骤编号搜索…',
-        allowClear: true,
-        closeOnSelect: false,
-        minimumInputLength: 1,
-        language: {
-            inputTooShort: function() {
-                return '请输入至少 1 个字符';
-            },
-            noResults: function() {
-                return '未找到匹配的前置步骤';
-            }
-        }
-    });
-
-    const $container = $select.next('.select2-container').addClass('lineage-parent-select2');
-    const $selection = $container.find('.select2-selection--multiple');
-    const $searchField = $container.find('.select2-search__field');
-
-    $searchField.attr({
-        'aria-label': '搜索前置步骤',
-        'autocomplete': 'off'
-    });
-
-    if (!$selection.find('.lineage-parent-search-icon').length) {
-        $selection.append('<i class="bi bi-search lineage-parent-search-icon" aria-hidden="true"></i>');
-    }
-
-    const currentSearchTerm = function() {
-        return ($searchField.val() || '').trim();
-    };
-
-    // Keep the result menu closed until the user has entered a search term.
-    $select.on('select2:opening.lineageParent', function(event) {
-        if (currentSearchTerm().length < 1) {
-            event.preventDefault();
-            window.requestAnimationFrame(function() {
-                $searchField.trigger('focus');
-            });
-        }
-    });
-
-    $searchField.on('input.lineageParent', function() {
-        const select2 = $select.data('select2');
-        if (!select2) return;
-
-        if (currentSearchTerm().length >= 1 && !select2.isOpen()) {
-            $select.select2('open');
-        } else if (currentSearchTerm().length < 1 && select2.isOpen()) {
-            $select.select2('close');
-        }
-    });
-
-    // Clear the completed query so only the selected step chip remains visible.
-    $select.on('select2:select.lineageParent', function() {
-        window.requestAnimationFrame(function() {
-            const select2 = $select.data('select2');
-            $searchField.val('').trigger('input');
-            if (select2 && select2.isOpen()) {
-                $select.select2('close');
-            }
-        });
-    });
-}
-
 function initializeSingleSearchFirstSelect(modalSelector, options) {
     const $modal = $(modalSelector);
     const $select = $modal.find(options.selector);
@@ -2374,10 +2300,9 @@ document.querySelectorAll('.edit-step-btn').forEach(function(btn) {
                 modal.show();
 
                 setTimeout(async function() {
-                    initializeParentStepSelect('#editStepModal');
                     initializeStepOwnerSelect('#editStepModal');
                     initializeStepEquipmentSelect('#editStepModal');
-                    initializeRawMaterialSelects($('#editStepModal'));
+                    initializeMaterialInputs($('#editStepModal'));
                 }, 100);
             });
     });
@@ -2390,13 +2315,10 @@ document.getElementById('editStepModal').addEventListener('hidden.bs.modal', fun
         $('#id_tool').select2('destroy');
     }
     if (typeof $ !== 'undefined') {
-        if ($('#editStepModal #id_parents').length && $('#editStepModal #id_parents').hasClass('select2-hidden-accessible')) {
-            $('#editStepModal #id_parents').select2('destroy');
-        }
         if ($('#editStepModal #id_owner').length && $('#editStepModal #id_owner').hasClass('select2-hidden-accessible')) {
             $('#editStepModal #id_owner').select2('destroy');
         }
-        $('#editStepModal .raw-material-select.select2-hidden-accessible').select2('destroy');
+        $('#editStepModal .step-material-inputs .select2-hidden-accessible').select2('destroy');
     }
     document.getElementById('editStepModalBody').innerHTML = '';
 });
@@ -2410,7 +2332,10 @@ document.addEventListener('submit', function(e) {
         if (!cellsPayload) return;
         const formData = new FormData(e.target);
         e.target.querySelector('input[name="allow_negative"]')?.remove();
-        formData.append('raw_material_usages', JSON.stringify(collectRawMaterialUsages(e.target)));
+        const materials = collectMaterialInputs(e.target);
+        if (!materials) return;
+        formData.append('raw_material_usages', JSON.stringify(materials.raw));
+        formData.append('sample_usages', JSON.stringify(materials.sample));
         formData.append('cells_payload', JSON.stringify(cellsPayload));
 
         fetch(e.target.action || window.location.href, {
@@ -2445,6 +2370,10 @@ document.addEventListener('submit', function(e) {
                         errorMessages.push(data.errors[field].join(', '));
                     } else if (field === 'parents') {
 	                        errorMessages.push('前置步骤：' + data.errors[field].join(', '));
+                    } else if (['raw_material_usages', 'sample_usages', 'remove_legacy_parents'].includes(field)) {
+                        const message = data.errors[field].join(', ');
+                        showMaterialInputError(e.target, message);
+                        errorMessages.push('投入材料：' + message);
                     } else if (field === 'cells') {
                         showCellEditorError(e.target, data.errors[field].join(', '));
                         errorMessages.push('电芯：' + data.errors[field].join(', '));
@@ -2486,10 +2415,9 @@ document.querySelectorAll('.add-step-btn').forEach(function(btn) {
                 modal.show();
 
                 setTimeout(async function() {
-                    initializeParentStepSelect('#addStepModal');
                     initializeStepOwnerSelect('#addStepModal');
                     initializeStepEquipmentSelect('#addStepModal');
-                    initializeRawMaterialSelects($('#addStepModal'));
+                    initializeMaterialInputs($('#addStepModal'));
                 }, 100);
             });
     });
@@ -2502,13 +2430,10 @@ document.getElementById('addStepModal').addEventListener('hidden.bs.modal', func
         $('#id_tool').select2('destroy');
     }
     if (typeof $ !== 'undefined') {
-        if ($('#addStepModal #id_parents').length && $('#addStepModal #id_parents').hasClass('select2-hidden-accessible')) {
-            $('#addStepModal #id_parents').select2('destroy');
-        }
         if ($('#addStepModal #id_owner').length && $('#addStepModal #id_owner').hasClass('select2-hidden-accessible')) {
             $('#addStepModal #id_owner').select2('destroy');
         }
-        $('#addStepModal .raw-material-select.select2-hidden-accessible').select2('destroy');
+        $('#addStepModal .step-material-inputs .select2-hidden-accessible').select2('destroy');
     }
     document.getElementById('addStepModalBody').innerHTML = '';
 });
@@ -2522,7 +2447,10 @@ document.addEventListener('submit', function(e) {
         if (!cellsPayload) return;
         const formData = new FormData(e.target);
         e.target.querySelector('input[name="allow_negative"]')?.remove();
-        formData.append('raw_material_usages', JSON.stringify(collectRawMaterialUsages(e.target)));
+        const materials = collectMaterialInputs(e.target);
+        if (!materials) return;
+        formData.append('raw_material_usages', JSON.stringify(materials.raw));
+        formData.append('sample_usages', JSON.stringify(materials.sample));
         formData.append('cells_payload', JSON.stringify(cellsPayload));
 
         fetch(e.target.action || window.location.href, {
@@ -2557,6 +2485,10 @@ document.addEventListener('submit', function(e) {
                         errorMessages.push(data.errors[field].join(', '));
                     } else if (field === 'parents') {
 	                        errorMessages.push('前置步骤：' + data.errors[field].join(', '));
+                    } else if (['raw_material_usages', 'sample_usages', 'remove_legacy_parents'].includes(field)) {
+                        const message = data.errors[field].join(', ');
+                        showMaterialInputError(e.target, message);
+                        errorMessages.push('投入材料：' + message);
                     } else if (field === 'cells') {
                         showCellEditorError(e.target, data.errors[field].join(', '));
                         errorMessages.push('电芯：' + data.errors[field].join(', '));
@@ -2912,56 +2844,26 @@ document.addEventListener('DOMContentLoaded', function() {
     });
 });
 
-// Raw material usage management for dynamically loaded modals
-let rawMaterialCounter = 0;
 let rawMaterialsCache = null;
 
 document.addEventListener('click', function(e) {
-    const addBtn = e.target.closest('#add-raw-material-btn');
-    if (addBtn) {
-        e.preventDefault();
-        e.stopPropagation();
-        rawMaterialCounter++;
-        const tbody = document.getElementById('raw-materials-container');
-        if (!tbody) return;
-
-        const newRow = document.createElement('tr');
-        newRow.className = 'raw-material-row';
-        newRow.setAttribute('data-raw-material-row-id', 'new-' + rawMaterialCounter);
-        newRow.innerHTML = `
-            <td>
-                <select class="form-select form-select-sm raw-material-select">
-                    <option value="">选择原材料...</option>
-                </select>
-            </td>
-            <td>
-                <input type="number" min="0.0001" step="0.0001" class="form-control form-control-sm raw-material-quantity" required>
-            </td>
-            <td>
-                <input type="text" class="form-control form-control-sm raw-material-unit" readonly>
-            </td>
-            <td>
-                <input type="text" class="form-control form-control-sm raw-material-notes">
-            </td>
-            <td>
-                <button type="button" class="btn btn-sm btn-danger remove-raw-material-btn">
-                    <i class="bi bi-trash"></i>
-                </button>
-            </td>
-        `;
-        tbody.appendChild(newRow);
-        initializeRawMaterialSelects($(newRow).closest('.modal'));
+    const add = e.target.closest('[data-add-material-input]');
+    if (add) {
+        const section = add.closest('.step-material-inputs');
+        const source = add.dataset.addMaterialInput;
+        const row = section.querySelector(`template[data-material-row-template="${source}"]`).content.cloneNode(true);
+        section.querySelector('[data-material-rows]').append(row);
+        initializeMaterialInputs($(section).closest('.modal'));
     }
 
-    if (e.target.closest('.remove-raw-material-btn')) {
-        const row = e.target.closest('.raw-material-row');
-        if (row && typeof $ !== 'undefined') {
-            const select = $(row).find('.raw-material-select');
-            if (select.hasClass('select2-hidden-accessible')) {
-                select.select2('destroy');
-            }
-        }
-        if (row) row.remove();
+    const remove = e.target.closest('[data-remove-material-input]');
+    if (remove) {
+        const row = remove.closest('[data-material-source]');
+        const addButton = row.closest('.step-material-inputs')
+            .querySelector(`[data-add-material-input="${row.dataset.materialSource}"]`);
+        $(row).find('.select2-hidden-accessible').select2('destroy');
+        row.remove();
+        addButton.focus();
     }
 });
 
@@ -2979,6 +2881,7 @@ async function getRawMaterials() {
 }
 
 async function initializeRawMaterialSelects(modal) {
+    if (!modal.find('.raw-material-select').length) return;
     const rawMaterials = await getRawMaterials();
     const modalElement = modal && modal.length ? modal : $('.modal.show').last();
     if (!modalElement.length) return;
@@ -2991,23 +2894,21 @@ async function initializeRawMaterialSelects(modal) {
             return;
         }
 
-        if (select.find('option').length <= 1) {
-            rawMaterials.filter(material => material.inventory_ready).forEach(material => {
-                select.append(new Option(material.label, material.id, false, String(material.id) === String(selectedValue)));
-            });
-        }
-
-        const selectedMaterial = rawMaterials.find(material => String(material.id) === String(selectedValue));
-        if (selectedMaterial && select.find(`option[value="${selectedValue}"]`).length) {
-            select.find(`option[value="${selectedValue}"]`).text(selectedMaterial.label);
-        }
+        rawMaterials.filter(material => material.inventory_ready).forEach(material => {
+            const label = [material.material_name, material.label].filter(Boolean).join(' · ');
+            if (String(material.id) === selectedValue) {
+                select.find('option:selected').text(label);
+            } else {
+                select.append(new Option(label, material.id));
+            }
+        });
 
         select.select2({
             theme: 'bootstrap-5',
             dropdownParent: dropdownParent,
             dropdownCssClass: 'search-first-dropdown raw-material-dropdown',
             width: '100%',
-            placeholder: '输入原材料代号或批次搜索…',
+            placeholder: '搜索物料名称、编码或批次…',
             allowClear: true,
             minimumInputLength: 1,
             minimumResultsForSearch: 0,
@@ -3022,6 +2923,10 @@ async function initializeRawMaterialSelects(modal) {
         });
 
         select.next('.select2-container').addClass('search-first-select2 raw-material-select2');
+        select.on('change.rawMaterial', function() {
+            const material = rawMaterials.find(item => String(item.id) === select.val());
+            select.closest('tr').find('.raw-material-unit').val(material?.total_unit || '');
+        });
         select.on('select2:open.rawMaterial', function() {
             const searchField = dropdownParent
                 .find('.select2-container--open .select2-search__field')
@@ -3029,34 +2934,107 @@ async function initializeRawMaterialSelects(modal) {
             searchField.attr({
                 'aria-label': '搜索原材料',
                 'autocomplete': 'off',
-                'placeholder': '输入原材料代号或批次…'
+                'placeholder': '物料名称、编码或批次…'
             });
         });
     });
 }
 
-document.addEventListener('change', function(e) {
-    if (!e.target.classList.contains('raw-material-select')) return;
-    const row = e.target.closest('.raw-material-row');
-    const material = (rawMaterialsCache || []).find(item => String(item.id) === String(e.target.value));
-    const unitInput = row?.querySelector('.raw-material-unit');
-    if (unitInput) unitInput.value = material?.total_unit || '';
-});
-
-function collectRawMaterialUsages(form) {
-    const usages = [];
-    form.querySelectorAll('.raw-material-row').forEach(row => {
-        const rawMaterialId = row.querySelector('.raw-material-select')?.value;
-        if (!rawMaterialId) return;
-
-        usages.push({
-            raw_material_id: rawMaterialId,
-            quantity: row.querySelector('.raw-material-quantity')?.value || '',
-            unit: row.querySelector('.raw-material-unit')?.value || '',
-            notes: row.querySelector('.raw-material-notes')?.value || ''
+function initializeMaterialInputs(modal) {
+    initializeRawMaterialSelects(modal);
+    modal.find('.input-sample-select').not('.select2-hidden-accessible').each(function() {
+        const select = $(this);
+        const section = this.closest('.step-material-inputs');
+        const cursors = new Map();
+        select.select2({
+            theme: 'bootstrap-5',
+            dropdownParent: modal,
+            dropdownCssClass: 'search-first-dropdown raw-material-dropdown',
+            width: '100%',
+            placeholder: '搜索样品编号…',
+            allowClear: true,
+            minimumInputLength: 2,
+            ajax: {
+                url: section.dataset.sampleSearchUrl,
+                delay: 250,
+                data(params) {
+                    const page = params.page || 1;
+                    if (page === 1) cursors.clear();
+                    return {
+                        q: params.term,
+                        cursor: cursors.get(page) || '',
+                        exclude_step_id: section.dataset.stepId,
+                    };
+                },
+                processResults(data, params) {
+                    if (data.next_cursor) cursors.set((params.page || 1) + 1, data.next_cursor);
+                    return {
+                        results: data.results.map(sample => ({
+                            id: sample.id,
+                            name: sample.name,
+                            description: sample.step_description,
+                            text: [sample.name, sample.step_description].filter(Boolean).join(' · '),
+                        })),
+                        pagination: {more: Boolean(data.next_cursor)},
+                    };
+                },
+            },
+            templateResult(sample) {
+                if (!sample.description) return sample.text;
+                return $('<div>').append(
+                    $('<strong>').text(sample.name),
+                    $('<div class="input-sample-description">').text(sample.description)
+                );
+            },
+            language: {
+                inputTooShort: () => '请输入至少 2 个字符后搜索样品',
+                noResults: () => '未找到匹配的样品',
+            },
+        });
+        select.next('.select2-container').addClass('search-first-select2 raw-material-select2');
+        select.on('select2:open.sampleInput', function() {
+            modal.find('.select2-container--open .select2-search__field').last()
+                .attr('aria-label', '搜索样品编号');
         });
     });
-    return usages;
+}
+
+function showMaterialInputError(form, message) {
+    const error = form.querySelector('[data-material-error]');
+    error.textContent = message;
+    error.hidden = !message;
+}
+
+function collectMaterialInputs(form) {
+    showMaterialInputError(form, '');
+    const materials = {raw: [], sample: []};
+    for (const row of form.querySelectorAll('[data-material-source]')) {
+        const source = row.dataset.materialSource;
+        const id = row.querySelector('select').value;
+        const quantity = row.querySelector('.raw-material-quantity').value;
+        const unit = row.querySelector('.raw-material-unit').value.trim();
+        const notes = row.querySelector('.raw-material-notes')?.value || '';
+        let error = '';
+        if (!id && (quantity || unit || notes)) {
+            error = '请为已填写的投入选择原材料批次或样品。';
+        } else if (id && source === 'raw' && !quantity) {
+            error = '请填写原材料批次的用量。';
+        } else if (source === 'sample' && Boolean(quantity) !== Boolean(unit)) {
+            error = '样品的用量和单位需一起填写。';
+        }
+        if (error) {
+            showStepEditorTab(form, '#step-details-pane');
+            showMaterialInputError(form, error);
+            return null;
+        }
+        if (!id) continue;
+        if (source === 'raw') {
+            materials.raw.push({raw_material_id: id, quantity, unit, notes});
+        } else {
+            materials.sample.push({sample_id: id, quantity, unit});
+        }
+    }
+    return materials;
 }
 </script>
 
@@ -3122,6 +3100,12 @@ function collectRawMaterialUsages(form) {
 .search-first-dropdown .select2-results__option--highlighted {
     background: #edf4ff !important;
     color: #1f4f9f !important;
+}
+
+.input-sample-description {
+    font-weight: 400;
+    margin-top: 0.15rem;
+    overflow-wrap: anywhere;
 }
 
 .search-first-dropdown .select2-results__option--selected,

@@ -103,6 +103,18 @@
                     }
                 },
                 {
+                    selector: 'node.sample-node',
+                    style: {
+                        'width': 170,
+                        'height': 42,
+                        'background-color': '#eef5ff',
+                        'border-color': '#8db1e4',
+                        'color': '#234e82',
+                        'font-size': 11,
+                        'text-max-width': 150
+                    }
+                },
+                {
                     selector: 'edge',
                     style: {
                         'curve-style': 'taxi',
@@ -122,6 +134,37 @@
                         'target-arrow-color': '#e1bc75',
                         'line-style': 'dashed',
                         'width': 1.5
+                    }
+                },
+                {
+                    selector: 'edge.sample-edge',
+                    style: {
+                        'line-color': '#648cbf',
+                        'target-arrow-color': '#648cbf'
+                    }
+                },
+                {
+                    selector: 'edge.sample-usage-edge',
+                    style: {
+                        'label': 'data(label)',
+                        'font-size': 10,
+                        'text-background-color': '#ffffff',
+                        'text-background-opacity': 0.9,
+                        'text-background-padding': 3
+                    }
+                },
+                {
+                    selector: 'edge.legacy-overlap-edge',
+                    style: {
+                        'curve-style': 'unbundled-bezier',
+                        'control-point-distances': -112,
+                        'control-point-weights': 0.5,
+                        'line-style': 'dashed',
+                        'label': '历史前置',
+                        'font-size': 10,
+                        'text-background-color': '#ffffff',
+                        'text-background-opacity': 0.9,
+                        'text-background-padding': 3
                     }
                 },
                 {

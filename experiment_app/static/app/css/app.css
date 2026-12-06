@@ -1507,6 +1507,15 @@ table.table.cell-editor-table td:nth-child(3) {
     width: 100%;
 }
 
+#genealogyModal .genealogy-cy-wrap {
+    height: clamp(260px, calc(100vh - 340px), 600px);
+    min-height: 0;
+}
+
+#genealogyModal #genealogyCy {
+    min-height: 0;
+}
+
 .section-title {
     color: var(--eta-text) !important;
     letter-spacing: 0 !important;

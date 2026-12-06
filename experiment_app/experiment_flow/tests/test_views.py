@@ -5,8 +5,8 @@ from datetime import date, datetime
 from decimal import Decimal
 from django.utils import timezone
 from experiment_flow.models import (
-    AuditLog, Cell, CellSampleLink, ResearchGroup, UserProfile, ProjectCategory, Project, Experiment, ExperimentStep, Sample, StepNameTemplate,
-    RawMaterial, RawMaterialType, StepRawMaterialUsage
+    AuditLog, Cell, CellSampleLink, ResearchGroup, UserProfile, ProjectCategory, Project, Experiment, ExperimentStep, ExperimentStepLink, Sample, StepNameTemplate,
+    RawMaterial, RawMaterialType, StepRawMaterialUsage, StepSampleUsage
 )
 import json
 
@@ -398,7 +398,6 @@ class ViewTests(TestCase):
             'step_name': 'AA',
             'step_description': 'Test Step',
             'status': 'Planned',
-            'sample_count': 3,
             'raw_material_usages': json.dumps([
                 {
                     'raw_material_id': self.raw_material.id,
@@ -431,8 +430,13 @@ class ViewTests(TestCase):
         self.assertContains(response, 'data-bs-target="#step-cells-pane"')
         self.assertContains(response, 'data-bs-target="#step-samples-pane"')
         self.assertContains(response, '实验步骤')
+        self.assertContains(response, '投入材料')
+        self.assertContains(response, 'data-add-material-input="sample"')
+        self.assertContains(response, 'data-add-material-input="raw"')
+        self.assertNotContains(response, 'id_parents')
+        self.assertEqual(response.context['form']['sample_count'].value(), 3)
         self.assertContains(response, '每行一个 Barcode，或粘贴 Barcode + 活性物质量两列')
-        self.assertContains(response, '填写样品数量并保存步骤后，将自动生成样品编号。')
+        self.assertContains(response, '保存步骤后，系统会自动分配样品编号。')
         self.assertContains(response, '.lineage-parent-select2 .lineage-parent-search-icon')
         self.assertContains(response, '.lineage-parent-select2 .select2-selection__clear')
         self.assertContains(response, 'right: 2rem !important;')
@@ -573,7 +577,9 @@ class ViewTests(TestCase):
         self.assertEqual(list(cell.samples.values_list('id', flat=True)), [sample.id])
 
     def test_linkable_sample_search_is_team_scoped_and_cursor_paginated(self):
-        own_step = ExperimentStep.objects.create(step_name="AA", experiment=self.experiment1_item)
+        own_step = ExperimentStep.objects.create(
+            step_name="AA", experiment=self.experiment1_item, step_description="混料后静置 20 分钟",
+        )
         for number in range(1, 31):
             Sample.objects.create(
                 step=own_step,
@@ -593,6 +599,7 @@ class ViewTests(TestCase):
         self.assertEqual(first.status_code, 200)
         first_data = first.json()
         self.assertEqual(len(first_data['results']), 25)
+        self.assertEqual(first_data['results'][0]['step_description'], '混料后静置 20 分钟')
         self.assertTrue(first_data['next_cursor'])
         self.assertNotIn('PRA-OTHER-TEAM', {item['name'] for item in first_data['results']})
 
@@ -930,7 +937,7 @@ class ViewTests(TestCase):
         url = reverse('add_step', args=[self.exp1.id, self.experiment1_item.id])
 
         response = self.client.get(url)
-        self.assertContains(response, f'<option value="{parent.pk}">{parent.full_step}</option>', html=True)
+        self.assertNotContains(response, parent.full_step)
         response = self.client.post(url, {
             'step_name': 'AA', 'status': 'Planned', 'parents': [str(parent.pk)],
         }, HTTP_X_REQUESTED_WITH='XMLHttpRequest')
@@ -950,7 +957,7 @@ class ViewTests(TestCase):
         url = reverse('edit_step', args=[self.exp1.id, self.experiment1_item.id, step.pk])
 
         response = self.client.get(url)
-        self.assertContains(response, f'<option value="{parent.pk}">{parent.full_step}</option>', html=True)
+        self.assertNotContains(response, parent.full_step)
         response = self.client.post(url, {
             'step_name': 'AA', 'status': 'Planned', 'parents': [str(parent.pk)],
         }, HTTP_X_REQUESTED_WITH='XMLHttpRequest')
@@ -960,7 +967,7 @@ class ViewTests(TestCase):
         self.assertEqual(list(step.parents.all()), [parent])
         self.assertEqual(step.parent_id, parent.pk)
         response = self.client.get(url)
-        self.assertContains(response, f'<option value="{parent.pk}" selected>{parent.full_step}</option>', html=True)
+        self.assertNotContains(response, parent.full_step)
 
     def test_edit_step_replaces_parents(self):
         self.client.login(username="user1", password="password")
@@ -1001,7 +1008,7 @@ class ViewTests(TestCase):
         )
         self.assertContains(
             response,
-            '该步骤已有下游关联步骤，无法删除。请先移除下游步骤的前置关系。',
+            '该步骤已有下游关联，无法删除。请先移除下游的样品引用或历史前置关系。',
         )
         self.assertTrue(ExperimentStep.objects.filter(id=parent.id).exists())
         self.assertTrue(ExperimentStep.objects.filter(id=child.id).exists())
@@ -1638,6 +1645,169 @@ class ViewTests(TestCase):
 
         copied_child = ExperimentStep.objects.get(experiment=experiment2, step_name="CA")
         self.assertEqual(set(copied_child.parents.all()), {parent_a, parent_b})
+
+    def test_material_inputs_create_sample_genealogy_alongside_raw_batch(self):
+        self.client.force_login(self.user1)
+        source = self.experiment1_item.steps.create(step_name='AA')
+        Sample.sync_for_step(source, 2)
+        unused, selected = source.samples.all()
+        response = self.client.post(reverse('add_step', args=[self.exp1.id, self.experiment1_item.id]), {
+            'step_name': 'AA',
+            'status': 'Planned',
+            'sample_usages': json.dumps([{'sample_id': selected.id}]),
+            'raw_material_usages': json.dumps([{'raw_material_id': self.raw_material.id, 'quantity': '20'}]),
+        }, HTTP_X_REQUESTED_WITH='XMLHttpRequest')
+
+        self.assertTrue(response.json()['success'])
+        child = self.experiment1_item.steps.exclude(id=source.id).get()
+        self.assertEqual(child.sample_usages.get().sample_id, selected.id)
+        self.assertIsNone(child.sample_usages.get().quantity)
+        self.assertEqual(child.raw_material_usages.get().unit, 'g')
+        self.assertEqual(child.parents.count(), 0)
+
+        for focus in (child, source):
+            with self.subTest(focus=focus):
+                graph = self.client.get(reverse('step_genealogy', args=[focus.id]))
+                by_id = {
+                    element['data']['id']: element['data']
+                    for element in graph.context['genealogy_graph_json']['elements']
+                }
+                self.assertNotIn(f'sample-{unused.id}', by_id)
+                self.assertEqual(by_id[f'sample-produced-{selected.id}']['source'], f'step-{source.id}')
+                self.assertEqual(by_id[f'sample-used-{selected.id}-{child.id}']['target'], f'step-{child.id}')
+                self.assertEqual(by_id[f'material-{child.id}-{self.raw_material.id}']['label'], self.raw_material.batch_number)
+
+    def test_editing_sample_inputs_keeps_legacy_links_until_explicitly_removed(self):
+        self.client.force_login(self.user1)
+        source = self.experiment1_item.steps.create(step_name='AA', step_description='混料 & 脱泡')
+        child = self.experiment1_item.steps.create(step_name='AA')
+        child.parents.add(source)
+        sample = Sample.objects.create(step=source, sample_name='MIX-02')
+        url = reverse('edit_step', args=[self.exp1.id, self.experiment1_item.id, child.id])
+        data = {
+            'step_name': 'AA',
+            'status': 'Planned',
+            'sample_usages': json.dumps([{'sample_id': sample.id, 'quantity': '0.5', 'unit': 'g'}]),
+        }
+        self.assertTrue(self.client.post(url, data, HTTP_X_REQUESTED_WITH='XMLHttpRequest').json()['success'])
+        child.refresh_from_db()
+        self.assertEqual(child.parent_id, source.id)
+        self.assertEqual(list(child.parents.all()), [source])
+        self.assertEqual(child.sample_usages.get().quantity, Decimal('0.5'))
+        self.assertContains(self.client.get(url), 'MIX-02 · 混料 &amp; 脱泡')
+        graph = self.client.get(reverse('step_genealogy', args=[child.id]))
+        self.assertContains(graph, f'step-edge-{source.id}-{child.id}')
+        self.assertContains(graph, 'step-edge legacy-overlap-edge')
+        self.assertContains(graph, f'sample-used-{sample.id}-{child.id}')
+
+        data['remove_legacy_parents'] = [source.id]
+        self.assertTrue(self.client.post(url, data, HTTP_X_REQUESTED_WITH='XMLHttpRequest').json()['success'])
+        child.refresh_from_db()
+        self.assertIsNone(child.parent_id)
+        self.assertFalse(child.parents.exists())
+        self.assertEqual(child.sample_usages.get().sample_id, sample.id)
+
+        data.pop('remove_legacy_parents')
+        data.pop('sample_usages')
+        self.assertTrue(self.client.post(url, data, HTTP_X_REQUESTED_WITH='XMLHttpRequest').json()['success'])
+        self.assertEqual(child.sample_usages.get().sample_id, sample.id)
+        data['sample_usages'] = '[]'
+        self.assertTrue(self.client.post(url, data, HTTP_X_REQUESTED_WITH='XMLHttpRequest').json()['success'])
+        self.assertFalse(child.sample_usages.exists())
+
+    def test_sample_input_validation_preserves_existing_data(self):
+        self.client.force_login(self.user1)
+        root = self.experiment1_item.steps.create(step_name='AA')
+        target = self.experiment1_item.steps.create(step_name='AA')
+        child = self.experiment1_item.steps.create(step_name='AA')
+        other_experiment = Experiment.objects.create(project=self.exp2, experiment_code='AA')
+        foreign = other_experiment.steps.create(step_name='AA')
+        root_sample = Sample.objects.create(step=root, sample_name='ROOT-01')
+        target_sample = Sample.objects.create(step=target, sample_name='TARGET-01')
+        child_sample = Sample.objects.create(step=child, sample_name='CHILD-01')
+        foreign_sample = Sample.objects.create(step=foreign, sample_name='FOREIGN-01')
+        StepSampleUsage.objects.create(step=child, sample=target_sample)
+        StepSampleUsage.objects.create(step=target, sample=root_sample)
+        url = reverse('edit_step', args=[self.exp1.id, self.experiment1_item.id, target.id])
+
+        for items in (
+            [{'sample_id': target_sample.id}],
+            [{'sample_id': child_sample.id}],
+            [{'sample_id': foreign_sample.id}],
+            [{'sample_id': root_sample.id}, {'sample_id': root_sample.id}],
+            [{'sample_id': root_sample.id, 'quantity': '1'}],
+        ):
+            with self.subTest(items=items):
+                response = self.client.post(url, {
+                    'step_name': 'AA', 'status': 'Planned', 'step_description': 'Should roll back',
+                    'sample_usages': json.dumps(items),
+                }, HTTP_X_REQUESTED_WITH='XMLHttpRequest')
+                self.assertEqual(response.status_code, 400)
+                self.assertIn('sample_usages', response.json()['errors'])
+                target.refresh_from_db()
+                self.assertIsNone(target.step_description)
+                self.assertEqual(target.sample_usages.get().sample_id, root_sample.id)
+
+    def test_source_step_cannot_be_deleted_while_sample_is_in_use(self):
+        self.client.force_login(self.user1)
+        source = self.experiment1_item.steps.create(step_name='AA')
+        consumer = self.experiment1_item.steps.create(step_name='AA')
+        sample = Sample.objects.create(step=source, sample_name='MIX-02')
+        StepSampleUsage.objects.create(step=consumer, sample=sample)
+        response = self.client.post(
+            reverse('delete_step', args=[self.exp1.id, self.experiment1_item.id, source.id]),
+            follow=True,
+        )
+        self.assertContains(response, '请先移除下游的样品引用')
+        self.assertTrue(Sample.objects.filter(id=sample.id).exists())
+
+    def test_bulk_delete_rejects_mixed_project_selection_without_deleting_any_steps(self):
+        self.client.force_login(self.user1)
+        own_step = self.experiment1_item.steps.create(step_name='AA')
+        other_experiment = Experiment.objects.create(project=self.exp2, experiment_code='AA')
+        other_step = other_experiment.steps.create(step_name='AA')
+        ids = [own_step.id, other_step.id]
+        response = self.client.post(
+            reverse('delete_steps', args=[self.exp1.id]),
+            {'step_ids': ids}, content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(ExperimentStep.objects.filter(id__in=ids).count(), 2)
+
+    def test_edit_step_preserves_omitted_raw_materials_and_rejects_invalid_amounts(self):
+        self.client.force_login(self.user1)
+        step = self.experiment1_item.steps.create(step_name='AA')
+        usage = StepRawMaterialUsage.objects.create(
+            step=step, raw_material=self.raw_material, quantity=Decimal('2.5'), unit='g',
+        )
+        url = reverse('edit_step', args=[self.exp1.id, self.experiment1_item.id, step.id])
+        data = {'step_name': 'AA', 'status': 'Planned', 'sample_usages': '[]'}
+        request_headers = {'HTTP_X_REQUESTED_WITH': 'XMLHttpRequest'}
+        self.assertTrue(self.client.post(url, data, **request_headers).json()['success'])
+        self.assertTrue(step.raw_material_usages.filter(pk=usage.pk).exists())
+
+        for invalid_amount in ('NaN', 'Infinity', '0.00001', '100000000'):
+            with self.subTest(amount=invalid_amount):
+                data['raw_material_usages'] = json.dumps([
+                    {'raw_material_id': self.raw_material.id, 'quantity': invalid_amount},
+                ])
+                response = self.client.post(url, data, **request_headers)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn('raw_material_usages', response.json()['errors'])
+                self.assertTrue(step.raw_material_usages.filter(pk=usage.pk).exists())
+
+    def test_genealogy_renders_even_when_historical_data_contains_a_cycle(self):
+        self.client.force_login(self.user1)
+        producer = self.experiment1_item.steps.create(step_name='AA')
+        consumer = self.experiment1_item.steps.create(step_name='AA')
+        sample = Sample.objects.create(step=producer, sample_name='MIX-02')
+        StepSampleUsage.objects.create(step=consumer, sample=sample)
+        ExperimentStepLink.objects.bulk_create([
+            ExperimentStepLink(parent_step=consumer, child_step=producer),
+        ])
+        response = self.client.get(reverse('step_genealogy', args=[producer.id]))
+        self.assertContains(response, f'sample-used-{sample.id}-{consumer.id}')
+        self.assertContains(response, f'step-edge-{consumer.id}-{producer.id}')
 
     def test_step_genealogy_view_shows_lineage_descendants_and_materials(self):
         self.client.login(username="user1", password="password")

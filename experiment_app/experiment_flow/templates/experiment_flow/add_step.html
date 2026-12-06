@@ -463,11 +463,6 @@
             {{ form.status }}
             {% if form.status.errors %}<div class="error-message">{{ form.status.errors.0 }}</div>{% endif %}
           </div>
-          <div class="form-group col-span-2">
-            <label for="id_parents">前置步骤</label>
-            {{ form.parents }}
-            {% if form.parents.errors %}<div class="error-message">{{ form.parents.errors.0 }}</div>{% endif %}
-          </div>
           <div class="form-group">
             <label for="id_completed_on">完成时间</label>
             {{ form.completed_on }}
@@ -496,28 +491,7 @@
         </div>
       </div>
 
-      <!-- Raw Materials Section -->
-      <div class="form-section">
-        <div class="section-title">原材料使用</div>
-        <table class="table table-sm table-bordered" id="raw-materials-table">
-          <thead class="table-light">
-            <tr>
-              <th style="width: 42%;">原材料</th>
-              <th style="width: 16%;">用量</th>
-              <th style="width: 14%;">固定单位</th>
-              <th style="width: 18%;">备注</th>
-              <th style="width: 10%; text-align: center;">
-                <button type="button" class="btn btn-xs btn-success" id="add-raw-material-btn" style="font-size: 0.7rem; padding: 0.1rem 0.3rem;">
-                  <i class="bi bi-plus-circle"></i>
-                </button>
-              </th>
-            </tr>
-          </thead>
-          <tbody id="raw-materials-container">
-            <!-- Raw material rows will be added here -->
-          </tbody>
-        </table>
-      </div>
+      {% include "experiment_flow/_step_material_inputs.html" %}
 
       <!-- Notes Section -->
       <div class="form-section">
@@ -544,14 +518,14 @@
           {% if form.sample_count.errors %}
             <div class="error-message">{{ form.sample_count.errors.0 }}</div>
           {% else %}
-            <small>保存后自动生成样品编号，最多 200 个。</small>
+            <small>默认生成 3 个样品，可调整为 0–200 个。</small>
           {% endif %}
         </div>
       </div>
       <div class="sample-list-header"><span>待生成样品</span><span>保存后生成</span></div>
       <div class="sample-empty-state">
         <i class="bi bi-inbox d-block mb-1"></i>
-        填写样品数量并保存步骤后，将自动生成样品编号。
+        保存步骤后，系统会自动分配样品编号。
       </div>
     </div>
   </div>

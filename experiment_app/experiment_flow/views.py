@@ -1,3 +1,4 @@
+from django import forms
 from django.shortcuts import get_object_or_404, render, redirect
 from django.urls import reverse
 from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
@@ -5,13 +6,14 @@ from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
 from django.db.models import Case, Count, IntegerField, Prefetch, Q, Value, When
+from django.db.models.deletion import RestrictedError
 from django.db.models.functions import Trim
 from django.contrib.auth import authenticate, login as auth_login, logout as auth_logout, update_session_auth_hash
 from django.contrib.auth.models import User
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.views.decorators.http import require_POST
 from django.contrib import messages
-from .models import AuditLog, Cell, CellSampleLink, CellTestItem, Project, Experiment, ExperimentStep, ExperimentStepLink, ProjectCategory, ResearchGroup, UserProfile, Sample, StepNameTemplate, Equipment, RawMaterial, RawMaterialType, StepRawMaterialUsage
+from .models import AuditLog, Cell, CellSampleLink, CellTestItem, Project, Experiment, ExperimentStep, ExperimentStepLink, ProjectCategory, ResearchGroup, UserProfile, Sample, StepNameTemplate, Equipment, RawMaterial, RawMaterialType, StepRawMaterialUsage, StepSampleUsage
 from .forms import ExperimentStepForm, ExperimentForm, EquipmentForm, RawMaterialForm, CustomPasswordChangeForm, TeamManagementForm, ProjectManagementForm, ProjectCreateForm, ManagedUserForm, MemberTeamForm, ProjectAccessGrantForm, StepTemplateManagementForm, RawMaterialTypeManagementForm, CellTestItemManagementForm
 import json
 import string
@@ -19,6 +21,7 @@ import base64
 import binascii
 from urllib.parse import urlencode
 from functools import wraps
+from graphlib import CycleError, TopologicalSorter
 from datetime import timedelta
 from decimal import Decimal
 from django.utils import timezone
@@ -36,6 +39,7 @@ from .inventory import (
     validate_usage_records_for_completion, RawMaterialUsageValidationError,
 )
 from .activity import get_activity_board
+from .sample_usage import SampleUsageValidationError, replace_step_sample_usages
 
 
 STATUS_LABELS_ZH = {
@@ -334,7 +338,12 @@ def delete_team(request, team_id):
             request, 'delete', team, f'删除 Team {name}', object_repr=name,
             changes={'snapshot': model_snapshot(team, ('group_name', 'team_code'))},
         )
-        team.delete()
+        try:
+            team.delete()
+        except RestrictedError:
+            transaction.set_rollback(True)
+            messages.error(request, '该 Team 的样品仍被其他实验使用，无法删除。')
+            return management_redirect('teams')
         messages.success(request, f'Team {name} 已删除。')
     return management_redirect('teams')
 
@@ -416,7 +425,12 @@ def delete_managed_project(request, project_id):
             request, 'delete', project, f'删除项目 {name}', object_repr=name,
             changes={'snapshot': model_snapshot(project, ('exp_name', 'exp_description', 'owner'))},
         )
-        project.delete()
+        try:
+            project.delete()
+        except RestrictedError:
+            transaction.set_rollback(True)
+            messages.error(request, '该项目的样品仍被其他实验使用，无法删除。')
+            return management_redirect('projects')
         messages.success(request, f'项目 {name} 已删除。')
     return management_redirect('projects')
 
@@ -704,7 +718,10 @@ def delete_cell_test_item(request, item_id):
 
 def step_has_downstream_steps(step):
     """Return True when another step depends on this step."""
-    return step.children.exists() or step.child.exists()
+    return (
+        step.children.exists() or step.child.exists()
+        or StepSampleUsage.objects.filter(sample__step=step).exists()
+    )
 
 
 def accessible_samples_for_user(user):
@@ -785,6 +802,7 @@ def search_linkable_samples(request):
         project_id = _optional_positive_int(request.GET.get('project_id'), 'Project')
         experiment_id = _optional_positive_int(request.GET.get('experiment_id'), 'Experiment')
         step_id = _optional_positive_int(request.GET.get('step_id'), 'Step')
+        exclude_step_id = _optional_positive_int(request.GET.get('exclude_step_id'), 'Step')
     except ValidationError as exc:
         return JsonResponse({'error': exc.messages[0]}, status=400)
     if query and len(query) < 2 and not step_id:
@@ -794,6 +812,8 @@ def search_linkable_samples(request):
         })
 
     samples = accessible_samples_for_user(request.user)
+    if exclude_step_id:
+        samples = samples.exclude(step_id=exclude_step_id)
     if query:
         samples = samples.filter(sample_name__istartswith=query)
     if project_id:
@@ -837,6 +857,7 @@ def search_linkable_samples(request):
                 'step': sample.step.full_step,
                 'step_short': sample.step.full_step_name,
                 'step_label': step_labels.get(sample.step.step_name, ''),
+                'step_description': (sample.step.step_description or '').strip(),
                 'date': sample.created_on.date().isoformat(),
                 'status': STATUS_LABELS_ZH.get(sample.step.status, sample.step.status),
                 'experiment_id': sample.step.experiment_id,
@@ -1546,18 +1567,6 @@ def user_can_edit_raw_material(user, material):
     )
 
 
-def selectable_raw_materials(existing_step=None):
-    queryset = RawMaterial.objects.filter(
-        is_active=True,
-        total_quantity__isnull=False,
-    ).exclude(total_unit__isnull=True).exclude(total_unit='')
-    if existing_step:
-        queryset = RawMaterial.objects.filter(
-            Q(id__in=queryset.values('id')) | Q(step_usages__step=existing_step)
-        )
-    return queryset.distinct().order_by('material_code', 'batch_number')
-
-
 def sync_legacy_parent(step):
     """Keep the old single-parent field populated for compatibility."""
     first_parent = step.parents.order_by(
@@ -1572,59 +1581,44 @@ def sync_legacy_parent(step):
         step.parent_id = new_parent_id
 
 
+def genealogy_step_neighbors(step, upstream):
+    if upstream:
+        related = Q(outgoing_links__child_step=step) | Q(samples__step_usages__step=step)
+    else:
+        related = Q(incoming_links__parent_step=step) | Q(sample_usages__sample__step=step)
+    return (
+        ExperimentStep.objects.filter(related).distinct()
+        .select_related('experiment__project__project__group', 'tool')
+        .prefetch_related('raw_material_usages__raw_material')
+        .order_by('experiment__project__exp_name', 'experiment__experiment_code', 'step_name', 'step_number')
+    )
+
+
 def build_step_ancestor_steps(step, user=None, seen_ids=None):
-    seen_ids = seen_ids or set()
+    seen_ids = seen_ids if seen_ids is not None else set()
     if step.id in seen_ids:
         return []
     seen_ids.add(step.id)
 
     ancestors = []
-    parent_links = (
-        step.incoming_links
-        .select_related('parent_step__experiment__project', 'parent_step__tool')
-        .prefetch_related('parent_step__raw_material_usages__raw_material')
-        .order_by(
-            'parent_step__experiment__project__exp_name',
-            'parent_step__experiment__experiment_code',
-            'parent_step__step_name',
-            'parent_step__step_number',
-        )
-    )
-    for link in parent_links:
-        parent = link.parent_step
-        if user and not user_can_access_step(user, parent):
+    for parent in genealogy_step_neighbors(step, upstream=True):
+        if parent.id in seen_ids or (user and not user_can_access_step(user, parent)):
             continue
-        ancestors.extend(build_step_ancestor_steps(parent, user=user, seen_ids=seen_ids.copy()))
-        if parent.id not in {ancestor.id for ancestor in ancestors}:
-            ancestors.append(parent)
+        ancestors.extend(build_step_ancestor_steps(parent, user=user, seen_ids=seen_ids))
+        ancestors.append(parent)
     return ancestors
 
 
 def build_step_descendant_tree(step, user=None, seen_ids=None):
-    seen_ids = seen_ids or set()
-    if step.id in seen_ids:
-        return []
+    seen_ids = seen_ids if seen_ids is not None else set()
     seen_ids.add(step.id)
-
     descendants = []
-    child_links = (
-        step.outgoing_links
-        .select_related('child_step__experiment__project', 'child_step__tool')
-        .prefetch_related('child_step__raw_material_usages__raw_material')
-        .order_by(
-            'child_step__experiment__project__exp_name',
-            'child_step__experiment__experiment_code',
-            'child_step__step_name',
-            'child_step__step_number',
-        )
-    )
-    for link in child_links:
-        child = link.child_step
-        if user and not user_can_access_step(user, child):
+    for child in genealogy_step_neighbors(step, upstream=False):
+        if child.id in seen_ids or (user and not user_can_access_step(user, child)):
             continue
         descendants.append({
             'step': child,
-            'children': build_step_descendant_tree(child, user=user, seen_ids=seen_ids.copy()),
+            'children': build_step_descendant_tree(child, user=user, seen_ids=seen_ids),
         })
     return descendants
 
@@ -1703,7 +1697,7 @@ def flatten_descendant_tree(descendant_tree):
 def build_genealogy_graph(step, upstream_steps, downstream_tree, user=None):
     elements = []
     x_origin = 220
-    x_gap = 310
+    x_gap = 430
     y_gap = 170
     current_y = 320
 
@@ -1724,38 +1718,43 @@ def build_genealogy_graph(step, upstream_steps, downstream_tree, user=None):
             if user_can_access_step(user, link.parent_step) and user_can_access_step(user, link.child_step)
         ]
 
-    children_by_parent = {}
-    parents_by_child = {}
-    for link in visible_links:
-        children_by_parent.setdefault(link.parent_step_id, set()).add(link.child_step_id)
-        parents_by_child.setdefault(link.child_step_id, set()).add(link.parent_step_id)
+    sample_usages = list(
+        StepSampleUsage.objects.filter(
+            step_id__in=graph_step_ids,
+            sample__step_id__in=graph_step_ids,
+        ).select_related('sample')
+    )
+    sample_step_pairs = {(usage.sample.step_id, usage.step_id) for usage in sample_usages}
+    step_pairs = sample_step_pairs | {(link.parent_step_id, link.child_step_id) for link in visible_links}
+    parents_by_child = {step_id: set() for step_id in graph_step_ids}
+    for parent_id, child_id in step_pairs:
+        parents_by_child[child_id].add(parent_id)
 
-    depth_by_id = {step.id: 0}
-    pending = [step.id]
-    while pending:
-        child_id = pending.pop(0)
-        child_depth = depth_by_id[child_id]
-        for parent_id in parents_by_child.get(child_id, set()):
-            parent_depth = child_depth - 1
-            if parent_id not in depth_by_id or parent_depth < depth_by_id[parent_id]:
-                depth_by_id[parent_id] = parent_depth
-                pending.append(parent_id)
-
-    pending = [step.id]
-    while pending:
-        parent_id = pending.pop(0)
-        parent_depth = depth_by_id[parent_id]
-        for child_id in children_by_parent.get(parent_id, set()):
-            child_depth = parent_depth + 1
-            if child_id not in depth_by_id or child_depth > depth_by_id[child_id]:
-                depth_by_id[child_id] = child_depth
-                pending.append(child_id)
+    sorter = TopologicalSorter(parents_by_child)
+    try:
+        sorter.prepare()
+    except CycleError:
+        # Render the sortable portion and keep any historical cycles visible.
+        pass
+    depth_by_id = dict.fromkeys(graph_step_ids, 0)
+    while sorter.is_active():
+        ready = sorter.get_ready()
+        for child_id in ready:
+            depth_by_id[child_id] = max(
+                (depth_by_id[parent_id] + 1 for parent_id in parents_by_child[child_id]),
+                default=0,
+            )
+        sorter.done(*ready)
 
     min_depth = min(depth_by_id.values(), default=0)
 
     steps_by_depth = {}
     for graph_step in graph_steps:
         steps_by_depth.setdefault(depth_by_id.get(graph_step.id, 0), []).append(graph_step)
+
+    samples_by_source = {}
+    for usage in sample_usages:
+        samples_by_source.setdefault(usage.sample.step_id, {})[usage.sample_id] = usage.sample
 
     y_by_id = {}
     for depth, steps_at_depth in steps_by_depth.items():
@@ -1768,7 +1767,10 @@ def build_genealogy_graph(step, upstream_steps, downstream_tree, user=None):
                 graph_step.id,
             )
         )
-        layer_gap = max(y_gap, 132 if len(steps_at_depth) > 3 else y_gap)
+        layer_gap = max(
+            y_gap,
+            58 * max(len(samples_by_source.get(graph_step.id, {})) for graph_step in steps_at_depth) + 32,
+        )
         start_y = current_y - ((len(steps_at_depth) - 1) * layer_gap / 2)
         for index, graph_step in enumerate(steps_at_depth):
             y_by_id[graph_step.id] = start_y + index * layer_gap
@@ -1783,7 +1785,46 @@ def build_genealogy_graph(step, upstream_steps, downstream_tree, user=None):
                 is_current=(graph_step.id == step.id),
             )
 
+    for source_id, samples in samples_by_source.items():
+        x = x_origin + (depth_by_id[source_id] - min_depth) * x_gap + x_gap / 2
+        first_y = y_by_id[source_id] - (len(samples) - 1) * 29
+        for index, sample in enumerate(samples.values()):
+            node_id = f'sample-{sample.id}'
+            elements.extend([
+                {
+                    'group': 'nodes',
+                    'data': {'id': node_id, 'type': 'sample', 'label': sample.sample_name},
+                    'position': {'x': x, 'y': first_y + index * 58},
+                    'classes': 'sample-node',
+                },
+                {
+                    'group': 'edges',
+                    'data': {
+                        'id': f'sample-produced-{sample.id}',
+                        'source': f'step-{source_id}',
+                        'target': node_id,
+                        'type': 'sample',
+                    },
+                    'classes': 'sample-edge',
+                },
+            ])
+
+    for usage in sample_usages:
+        amount = f'{format_quantity(usage.quantity)} {usage.unit}'.strip()
+        elements.append({
+            'group': 'edges',
+            'data': {
+                'id': f'sample-used-{usage.sample_id}-{usage.step_id}',
+                'source': f'sample-{usage.sample_id}',
+                'target': f'step-{usage.step_id}',
+                'type': 'sample',
+                'label': amount,
+            },
+            'classes': 'sample-edge sample-usage-edge',
+        })
+
     for link in visible_links:
+        overlaps_sample = (link.parent_step_id, link.child_step_id) in sample_step_pairs
         elements.append({
             'group': 'edges',
             'data': {
@@ -1792,7 +1833,7 @@ def build_genealogy_graph(step, upstream_steps, downstream_tree, user=None):
                 'target': f"step-{link.child_step_id}",
                 'type': 'step',
             },
-            'classes': 'step-edge',
+            'classes': 'step-edge legacy-overlap-edge' if overlaps_sample else 'step-edge',
         })
     return {'elements': elements}
 
@@ -1919,13 +1960,17 @@ def delete_project_experiment(request, exp_id, experiment_id):
         id=experiment_id,
         project=experiment,
     )
-    with transaction.atomic():
-        snapshot = model_snapshot(project_experiment, ('experiment_code', 'full_experiment_code', 'experiment_description'))
-        write_audit_event(
-            request, 'delete', 'experiment', f'删除 Experiment {project_experiment}',
-            instance=project_experiment, changes={'snapshot': snapshot},
-        )
-        project_experiment.delete()
+    try:
+        with transaction.atomic():
+            snapshot = model_snapshot(project_experiment, ('experiment_code', 'full_experiment_code', 'experiment_description'))
+            write_audit_event(
+                request, 'delete', 'experiment', f'删除 Experiment {project_experiment}',
+                instance=project_experiment, changes={'snapshot': snapshot},
+            )
+            project_experiment.delete()
+    except RestrictedError:
+        messages.error(request, '该实验的样品仍被其他实验使用，无法删除。')
+        return redirect('experiment_detail', exp_id=exp_id)
 
     messages.success(request, f'已删除实验 {snapshot["full_experiment_code"]}。')
     return redirect('experiment_detail', exp_id=exp_id)
@@ -1944,14 +1989,18 @@ def delete_step(request, exp_id, experiment_id, step_id):
     project_experiment = get_object_or_404(Experiment, id=experiment_id, project=project)
     step = get_object_or_404(ExperimentStep, id=step_id, experiment=project_experiment)
     if step_has_downstream_steps(step):
-        messages.error(request, '该步骤已有下游关联步骤，无法删除。请先移除下游步骤的前置关系。')
+        messages.error(request, '该步骤已有下游关联，无法删除。请先移除下游的样品引用或历史前置关系。')
         return redirect(f'{reverse("experiment_detail", args=[exp_id])}?expanded_experiment={experiment_id}')
 
-    with transaction.atomic():
-        snapshot = step_snapshot(step)
-        write_audit_event(request, 'delete', 'step', f'删除 Step {step}', instance=step,
-                          changes={'snapshot': snapshot})
-        step.delete()
+    try:
+        with transaction.atomic():
+            snapshot = step_snapshot(step)
+            write_audit_event(request, 'delete', 'step', f'删除 Step {step}', instance=step,
+                              changes={'snapshot': snapshot})
+            step.delete()
+    except RestrictedError:
+        messages.error(request, '该步骤的样品仍被其他步骤使用，无法删除。')
+        return redirect(f'{reverse("experiment_detail", args=[exp_id])}?expanded_experiment={experiment_id}')
 
     messages.success(request, f'已删除步骤 {snapshot["step_code"]}。')
     return redirect(f'{reverse("experiment_detail", args=[exp_id])}?expanded_experiment={experiment_id}')
@@ -2179,6 +2228,8 @@ def add_step(request, exp_id, experiment_id):
 
     if request.method == 'POST':
         form = ExperimentStepForm(request.POST, experiment=project_experiment)
+        if 'parents' not in request.POST:
+            form.fields.pop('parents')
         if form.is_valid():
             try:
                 with transaction.atomic():
@@ -2199,12 +2250,19 @@ def add_step(request, exp_id, experiment_id):
                     form.save_m2m()
                     sync_legacy_parent(step)
                     replace_step_usages(step, parsed_usages)
+                    replace_step_sample_usages(
+                        step, request.POST.get('sample_usages'), accessible_samples_for_user(request.user),
+                    )
                     Sample.sync_for_step(step, form.cleaned_data['sample_count'])
                     save_step_cells(step, request.POST.get('cells_payload'), request.user)
                     write_audit_event(
                         request, 'create', 'step', f'创建 Step {step.full_step}', instance=step,
                         changes={'after': step_snapshot(step)},
                     )
+            except SampleUsageValidationError as exc:
+                if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+                    return JsonResponse({'success': False, 'errors': {'sample_usages': exc.messages}}, status=400)
+                form.add_error(None, exc)
             except RawMaterialUsageValidationError as exc:
                 error_response = raw_material_save_error_response(request, form, exc)
                 if error_response:
@@ -2237,11 +2295,17 @@ def add_step(request, exp_id, experiment_id):
         'experiment': experiment,
         'project_experiment': project_experiment,
         'form': form,
-        'raw_materials': selectable_raw_materials(),
         'cells': [],
         'cell_test_items': CellTestItem.objects.filter(is_active=True).order_by('name'),
         'is_add': True  # Flag to indicate this is add mode, not edit mode
     })
+
+def legacy_parent_removal_field(step, user):
+    parents = step.parents.filter(experiment__project__in=get_experiments_for_user(user))
+    return forms.ModelMultipleChoiceField(
+        queryset=parents.order_by('full_step'), required=False, widget=forms.CheckboxSelectMultiple,
+    )
+
 
 @login_required
 def edit_step(request, exp_id, experiment_id, step_id):
@@ -2259,13 +2323,17 @@ def edit_step(request, exp_id, experiment_id, step_id):
     if request.method == 'POST':
         before = step_snapshot(step)
         form = ExperimentStepForm(request.POST, instance=step, experiment=project_experiment)
+        form.fields['remove_legacy_parents'] = legacy_parent_removal_field(step, request.user)
+        if 'parents' not in request.POST:
+            form.fields.pop('parents')
         if form.is_valid():
             try:
                 with transaction.atomic():
                     old_status = step.status
                     old_usages = list(step.raw_material_usages.select_related('raw_material'))
-                    parsed_usages = parse_usage_payload(
-                        request.POST.get('raw_material_usages', '[]'), existing_step=step,
+                    raw_payload = request.POST.get('raw_material_usages')
+                    parsed_usages = (
+                        old_usages if raw_payload is None else parse_usage_payload(raw_payload, existing_step=step)
                     )
                     if form.cleaned_data['status'] == 'Completed':
                         validate_usage_records_for_completion(parsed_usages)
@@ -2280,8 +2348,15 @@ def edit_step(request, exp_id, experiment_id, step_id):
                     step.experiment = project_experiment
                     step.save()
                     form.save_m2m()
+                    parents_to_remove = form.cleaned_data['remove_legacy_parents']
+                    if parents_to_remove:
+                        step.parents.remove(*parents_to_remove)
                     sync_legacy_parent(step)
-                    replace_step_usages(step, parsed_usages)
+                    if raw_payload is not None:
+                        replace_step_usages(step, parsed_usages)
+                    replace_step_sample_usages(
+                        step, request.POST.get('sample_usages'), accessible_samples_for_user(request.user),
+                    )
                     Sample.sync_for_step(step, form.cleaned_data['sample_count'])
                     save_step_cells(step, request.POST.get('cells_payload'), request.user)
                     changes = changed_values(before, step_snapshot(step))
@@ -2289,6 +2364,10 @@ def edit_step(request, exp_id, experiment_id, step_id):
                         request, 'update', 'step', f'修改 Step {step.full_step}', instance=step,
                         changes=changes,
                     )
+            except SampleUsageValidationError as exc:
+                if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+                    return JsonResponse({'success': False, 'errors': {'sample_usages': exc.messages}}, status=400)
+                form.add_error(None, exc)
             except RawMaterialUsageValidationError as exc:
                 error_response = raw_material_save_error_response(request, form, exc)
                 if error_response:
@@ -2317,6 +2396,9 @@ def edit_step(request, exp_id, experiment_id, step_id):
     else:
         form = ExperimentStepForm(instance=step, experiment=project_experiment)
 
+    if not form.is_bound:
+        form.fields['remove_legacy_parents'] = legacy_parent_removal_field(step, request.user)
+
     return render(
         request,
         'experiment_flow/edit_step.html',
@@ -2324,7 +2406,9 @@ def edit_step(request, exp_id, experiment_id, step_id):
             'form': form,
             'step': step,
             'project_experiment': project_experiment,
-            'raw_materials': selectable_raw_materials(step),
+            'sample_usages': step.sample_usages.filter(
+                sample_id__in=accessible_samples_for_user(request.user).values('pk'),
+            ).select_related('sample__step'),
             'cells': step.cells.select_related('test_item').prefetch_related(
                 'sample_links__sample__step',
             ),
@@ -2734,16 +2818,21 @@ def delete_steps(request, exp_id):
     if request.method == 'POST':
         try:
             data = json.loads(request.body)
-            step_ids = data.get('step_ids', [])
+            step_ids = data.get('step_ids', []) if isinstance(data, dict) else None
+            if not isinstance(step_ids, list):
+                raise ValueError
+            step_ids = {int(str(step_id)) for step_id in step_ids}
 
             if not step_ids:
                 return JsonResponse({'success': False, 'error': '未选择步骤'})
 
-            # Get the steps to delete
-            steps_to_delete = ExperimentStep.objects.filter(id__in=step_ids)
+            project = get_object_or_404(Project.objects.select_related('project__group'), id=exp_id)
+            if not user_can_access_experiment(request.user, project):
+                return JsonResponse({'success': False, 'error': '无权删除所选步骤。'}, status=403)
+            steps_to_delete = ExperimentStep.objects.filter(experiment__project=project, id__in=step_ids)
 
-            if not steps_to_delete:
-                return JsonResponse({'success': False, 'error': '未找到所选步骤'})
+            if steps_to_delete.count() != len(step_ids):
+                return JsonResponse({'success': False, 'error': '包含无效步骤，未删除任何记录。'}, status=400)
 
             blocked_steps = [
                 step.full_step or str(step)
@@ -2773,8 +2862,10 @@ def delete_steps(request, exp_id):
                 'deleted_count': deleted_count
             })
 
-        except Exception as e:
-            return JsonResponse({'success': False, 'error': str(e)})
+        except RestrictedError:
+            return JsonResponse({'success': False, 'error': '所选步骤的样品仍被下游使用，无法删除。'})
+        except (ValueError, TypeError):
+            return JsonResponse({'success': False, 'error': '所选步骤无效。'}, status=400)
 
     return JsonResponse({'success': False, 'error': '无效请求方式'})
 

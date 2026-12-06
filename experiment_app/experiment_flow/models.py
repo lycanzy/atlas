@@ -429,9 +429,12 @@ class ExperimentStepLink(models.Model):
 
 def step_link_would_create_cycle(parent_step_id, child_step_id, exclude_link_id=None):
     """Return True when adding parent -> child would create a directed cycle."""
-    if parent_step_id == child_step_id:
-        return True
+    return parent_step_id == child_step_id or parent_step_id in downstream_step_ids(
+        child_step_id, exclude_link_id=exclude_link_id,
+    )
 
+
+def downstream_step_ids(step_id, exclude_link_id=None):
     links = ExperimentStepLink.objects.all()
     if exclude_link_id:
         links = links.exclude(id=exclude_link_id)
@@ -439,18 +442,20 @@ def step_link_would_create_cycle(parent_step_id, child_step_id, exclude_link_id=
     adjacency = {}
     for source_id, target_id in links.values_list('parent_step_id', 'child_step_id'):
         adjacency.setdefault(source_id, set()).add(target_id)
+    for source_id, target_id in StepSampleUsage.objects.filter(
+        sample__step__isnull=False,
+    ).values_list('sample__step_id', 'step_id'):
+        adjacency.setdefault(source_id, set()).add(target_id)
 
-    stack = list(adjacency.get(child_step_id, set()))
+    stack = list(adjacency.get(step_id, set()))
     seen = set()
     while stack:
         current_id = stack.pop()
-        if current_id == parent_step_id:
-            return True
         if current_id in seen:
             continue
         seen.add(current_id)
         stack.extend(adjacency.get(current_id, set()))
-    return False
+    return seen
 
 
 @receiver(m2m_changed, sender=ExperimentStep.parents.through)
@@ -548,20 +553,19 @@ class Sample(models.Model):
                 sample_number__isnull=False,
             )
         }
-        samples_to_create = []
         samples_to_rename = []
-        for sample_number in range(1, target_count + 1):
-            sample_name = f"{step.full_step}-{sample_number:02d}"
-            sample = existing_samples.get(sample_number)
-            if sample is None:
-                samples_to_create.append(cls(
-                    step=step,
-                    sample_number=sample_number,
-                    sample_name=sample_name,
-                ))
-            elif sample.sample_name != sample_name:
+        for number, sample in existing_samples.items():
+            sample_name = f"{step.full_step}-{number:02d}"
+            if sample.sample_name != sample_name:
                 sample.sample_name = sample_name
                 samples_to_rename.append(sample)
+
+        missing_count = max(0, target_count - len(existing_samples))
+        unassigned = [number for number in range(1, cls.MAX_SAMPLES_PER_STEP + 1) if number not in existing_samples]
+        samples_to_create = [
+            cls(step=step, sample_number=number, sample_name=f"{step.full_step}-{number:02d}")
+            for number in unassigned[:missing_count]
+        ]
 
         if samples_to_create:
             cls.objects.bulk_create(samples_to_create)
@@ -572,6 +576,28 @@ class Sample(models.Model):
 
     def __str__(self):
         return str(self.sample_name) if self.sample_name else "未命名样品"
+
+
+class StepSampleUsage(models.Model):
+    """An existing sample used as an input to an experiment step."""
+
+    step = models.ForeignKey(ExperimentStep, on_delete=models.CASCADE, related_name='sample_usages')
+    sample = models.ForeignKey(Sample, on_delete=models.RESTRICT, related_name='step_usages')
+    quantity = models.DecimalField(max_digits=12, decimal_places=4, blank=True, null=True)
+    unit = models.CharField(max_length=50, blank=True)
+
+    class Meta:
+        ordering = ['sample__sample_name', 'sample_id']
+        constraints = [
+            models.UniqueConstraint(fields=['step', 'sample'], name='unique_step_sample_usage'),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(quantity__isnull=True, unit='')
+                    | (models.Q(quantity__isnull=False, quantity__gt=0) & ~models.Q(unit=''))
+                ),
+                name='valid_step_sample_usage_amount',
+            ),
+        ]
 
 
 class CellTestItem(models.Model):

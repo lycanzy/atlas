@@ -9,6 +9,7 @@ from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 
 from django.core.exceptions import ValidationError
+from django.core.validators import DecimalValidator
 from django.db.models import DecimalField, Q, Sum, Value
 from django.db.models.functions import Coalesce
 
@@ -106,7 +107,7 @@ def parse_usage_payload(payload_json, existing_step=None):
     seen = set()
     for item in payload:
         try:
-            material_id = int(item.get('raw_material_id'))
+            material_id = int(str(item.get('raw_material_id')))
         except (AttributeError, TypeError, ValueError) as exc:
             raise RawMaterialUsageValidationError('请选择有效的原材料批次。') from exc
         if material_id in seen:
@@ -120,12 +121,17 @@ def parse_usage_payload(payload_json, existing_step=None):
         raw_quantity = item.get('quantity')
         try:
             quantity = Decimal(str(raw_quantity))
-        except (InvalidOperation, TypeError, ValueError) as exc:
+            DecimalValidator(12, 4)(quantity)
+        except (InvalidOperation, TypeError, ValueError, ValidationError) as exc:
             raise RawMaterialUsageValidationError(f'原材料 {material.batch_number} 必须填写有效用量。') from exc
         if quantity <= ZERO:
             raise RawMaterialUsageValidationError(f'原材料 {material.batch_number} 的用量必须大于 0。')
 
-        supplied_unit = (item.get('unit') or '').strip()
+        supplied_unit = item.get('unit') or ''
+        notes = item.get('notes') or ''
+        if not isinstance(supplied_unit, str) or not isinstance(notes, str):
+            raise RawMaterialUsageValidationError(f'原材料 {material.batch_number} 的单位或备注格式无效。')
+        supplied_unit = supplied_unit.strip()
         expected_unit = (material.total_unit or '').strip()
         old_usage = existing.get(material_id)
         if not inventory_ready(material):
@@ -149,7 +155,7 @@ def parse_usage_payload(payload_json, existing_step=None):
             'raw_material': material,
             'quantity': quantity,
             'unit': expected_unit or supplied_unit,
-            'notes': (item.get('notes') or '').strip() or None,
+            'notes': notes.strip() or None,
         })
     return parsed
 

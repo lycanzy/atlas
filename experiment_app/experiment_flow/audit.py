@@ -99,6 +99,9 @@ def step_snapshot(step):
             .order_by('test_order_number', 'barcode', 'id')
         ],
         'raw_material_usages': raw_material_usage_snapshot(step),
+        'sample_usages': list(step.sample_usages.values(
+            'sample_id', 'sample__sample_name', 'quantity', 'unit',
+        )),
     }
 
 
