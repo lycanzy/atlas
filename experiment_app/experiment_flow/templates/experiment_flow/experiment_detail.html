@@ -845,10 +845,10 @@
                                                     </div>
                                                     <div class="cell-barcode-list">
                                                         {% for cell in package.list %}
-                                                        <span class="cell-barcode-chip" data-cell-id="{{ cell.id }}">
+                                                        <a href="{% url 'electrical_explorer' %}?cell={{ cell.id }}" class="cell-barcode-chip" data-cell-id="{{ cell.id }}" title="打开电测分析">
                                                             {{ cell.barcode }}{% if cell.test_item %} · {{ cell.test_item.name }}{% endif %}
                                                             {% for link in cell.sample_links.all %}<small class="cell-source-sample">← {{ link.sample.sample_name }}</small>{% endfor %}
-                                                        </span>
+                                                        </a>
                                                         {% endfor %}
                                                     </div>
                                                 </div>

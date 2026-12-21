@@ -314,6 +314,7 @@
                     data-url="{% url 'index' %}"
                     onclick="window.location.href=this.dataset.url;">实验</button>
                 <a href="{% url 'characterization' %}" class="btn btn-primary btn-sm">表征测试</a>
+                <a href="{% url 'electrical_explorer' %}" class="btn btn-primary btn-sm"{% if request.resolver_match.url_name == 'electrical_explorer' %} aria-current="page"{% endif %}>电测分析</a>
                 <button type="button"
                     class="btn btn-primary btn-sm"
                     data-url="{% url 'insights' %}"

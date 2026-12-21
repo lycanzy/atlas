@@ -49,6 +49,29 @@ class UserProfile(models.Model):
         return f"{self.user.username} - {self.research_group.group_name if self.research_group else '无研究组'}"
 
 
+class ElectricalBoardSet(models.Model):
+    """One versioned dashboard collection per Atlas account and cell source."""
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='electrical_board_sets')
+    source = models.CharField(max_length=8, choices=[('demo', '示例电芯'), ('atlas', 'Atlas 电芯')])
+    boards = models.JSONField(default=list)
+    revision = models.PositiveBigIntegerField(default=1)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['user', 'source'], name='unique_electrical_boards_per_source'),
+        ]
+
+
+class ElectricalBoardSnapshot(models.Model):
+    """One read-only chart configuration per link, independent of the source board."""
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    source = models.CharField(max_length=8)
+    token = models.CharField(max_length=64, unique=True, editable=False)
+    config = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
 class AuditLog(models.Model):
     """Immutable application audit event shown in the management center."""
 

@@ -1,0 +1,37 @@
+{% load static %}
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex,nofollow">
+    <meta name="referrer" content="no-referrer">
+    <title>实时看板 · Atlas</title>
+    <link rel="stylesheet" href="{% static 'vendor/bootstrap/css/bootstrap.min.css' %}">
+    <link rel="stylesheet" href="{% static 'vendor/bootstrap-icons/font/bootstrap-icons.min.css' %}">
+    <link rel="stylesheet" href="{% static 'app/css/app.css' %}">
+    <link rel="stylesheet" href="{% static 'app/css/electrical.css' %}">
+</head>
+<body>
+<main id="explorer" class="electrical-shell ee-viewer">
+    <header class="ee-header">
+        <div class="ee-line">
+            <span class="ee-logo"><i class="bi bi-activity"></i></span>
+            <div><span class="ee-muted">Atlas · 实时看板</span><h1 id="live-title">正在打开看板…</h1></div>
+        </div>
+        <div class="ee-line">
+            <span class="ee-muted" id="live-status" role="status"></span>
+            <button id="refresh"><i class="bi bi-arrow-clockwise"></i> 刷新</button>
+        </div>
+    </header>
+    <div id="live-info" class="ee-line" hidden>
+        <strong id="live-size"></strong>
+        <span class="ee-demo">模拟电测数据</span>
+        <span class="ee-muted">只读 · 配置已固定 · 手动刷新获取最新数据 · 拖框放大 · 双击复原</span>
+    </div>
+    <div id="cards"></div>
+</main>
+<script defer src="{% static 'vendor/echarts/echarts.min.js' %}"></script>
+<script type="module" src="{% static 'app/js/electrical-shared.js' %}"></script>
+</body>
+</html>

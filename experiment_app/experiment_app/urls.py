@@ -16,13 +16,18 @@ Including another URLconf
 """
 from django.contrib import admin
 from django.urls import path, include
-from experiment_flow import views, image_viewer, characterization
+from experiment_flow import views, image_viewer, characterization, electrical
 
 urlpatterns = [
     path('login/', views.login_view, name='login'),
     path('logout/', views.logout_view, name='logout'),
     path('change_password/', views.change_password, name='change_password'),
     path('search/', views.global_search, name='global_search'),
+    path('electrical/', electrical.explorer, name='electrical_explorer'),
+    path('api/electrical/cells/', electrical.cell_list, name='electrical_cells'),
+    path('api/electrical/boards/', electrical.board_set, name='electrical_boards'),
+    path('api/electrical/share/', electrical.manage_share, name='electrical_manage_share'),
+    path('dashboard/share/', electrical.shared_dashboard, name='electrical_shared'),
     path('insights/', views.insights, name='insights'),
     path('characterization/', characterization.characterization_page, name='characterization'),
     path('api/characterization/upload/', characterization.upload_characterization, name='upload_characterization'),

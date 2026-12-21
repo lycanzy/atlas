@@ -1,0 +1,188 @@
+{% extends 'experiment_flow/base_no_sidebar.html' %}
+{% load static %}
+{% block title %}电测分析 · Atlas{% endblock %}
+{% block body_class %}electrical-page{% endblock %}
+{% block content_container_class %}electrical-shell{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'app/css/electrical.css' %}">{% endblock %}
+{% block content %}
+<main id="explorer" data-cells="{% url 'electrical_cells' %}" data-user="{{ user.pk }}"
+      data-share="{% url 'electrical_manage_share' %}" data-viewer="{% url 'electrical_shared' %}"
+      data-limit="{{ max_cells }}" data-charts="{{ max_charts }}" data-boards="{% url 'electrical_boards' %}" data-initial-source="{{ initial_source }}" data-csrf="{{ csrf_token }}">
+    <header class="ee-header">
+        <div class="ee-line"><span class="ee-logo"><i class="bi bi-activity" aria-hidden="true"></i></span>
+            <div><h1>电测分析</h1><span class="ee-muted">Electrical Data Explorer</span></div>
+        </div>
+        <nav aria-label="分析视图">
+            <button id="explore-tab" aria-pressed="true"><i class="bi bi-graph-up"></i> 数据探索</button>
+            <button id="board-tab" aria-pressed="false"><i class="bi bi-grid"></i> 我的看板</button>
+        </nav>
+        <span class="ee-demo"><i class="bi bi-bezier2"></i> 模拟电测数据</span>
+    </header>
+    <div class="ee-disclosure ee-line">
+        <span><i class="bi bi-info-circle"></i> <span id="scope"></span></span>
+        <span id="account-status"><i class="bi bi-cloud-check"></i> <span id="sync" role="status"></span> · {{ user.username }}</span>
+        <button id="import-boards" class="ee-link" hidden>导入本机看板</button>
+    </div>
+    <div id="feedback" role="status" hidden></div>
+    <div id="workspace">
+        <aside id="picker-panel" class="ee-card" aria-label="电芯选择">
+            <div class="ee-filters">
+                <div class="ee-line">
+                    <h2>选择电芯</h2>
+                    <select id="source" aria-label="电芯来源">
+                        <option value="demo">示例电芯</option>
+                        <option value="atlas">Atlas 电芯</option>
+                    </select>
+                    <button id="collapse-picker" class="ee-link" aria-expanded="true">收起</button>
+                </div>
+                <label class="ee-search">
+                    <i class="bi bi-search" aria-hidden="true"></i>
+                    <input type="search" id="query" aria-label="搜索项目、实验、步骤、条码、测试单或测试项" placeholder="搜索项目、实验、步骤或条码" autocomplete="off">
+                </label>
+            </div>
+            <div class="ee-picker-body">
+                <div class="ee-line ee-tree-tools">
+                    <span class="ee-muted" id="tree-status" role="status"></span>
+                    <button class="ee-link" id="fold-tree">全部收起</button>
+                </div>
+                <div id="group-status" class="ee-muted" role="status" hidden></div>
+                <div id="cell-list" role="group" aria-label="项目、实验、步骤与电芯条码">
+                    <div id="cell-tree" class="ee-tree"></div>
+                    <button id="more" class="ee-link" hidden>加载更多</button>
+                </div>
+                <div class="ee-line ee-selection-tools">
+                    <h3>已选电芯 <span id="selection-count" aria-live="polite"></span></h3>
+                    <button id="fold-selected" class="ee-link" hidden>全部收起</button>
+                    <button id="clear" class="ee-link">清空</button>
+                </div>
+                <div id="selected-cells" class="ee-tree" role="group" aria-label="已选电芯"></div>
+            </div>
+        </aside>
+        <aside id="fixed-cells" class="ee-card" hidden>
+            <h2>看板电芯</h2>
+            <p class="ee-muted" id="fixed-info"></p>
+            <div id="fixed-list"></div>
+        </aside>
+        <div id="exploration" class="ee-results">
+            <div class="ee-line" id="explore-tools">
+                <div id="explore-charts" class="ee-line" role="group" aria-label="独立探索图表"></div>
+                <button id="new-exploration" class="ee-link"><i class="bi bi-plus-lg"></i> 新建图表</button>
+            </div>
+            <section class="ee-card">
+                <div class="ee-toolbar ee-line">
+                    <h2 id="plot-title">放电容量</h2>
+                    <label id="edit-title" hidden>编辑图表<input id="edited-name" aria-label="编辑图表名称" maxlength="80"></label>
+                    <div class="ee-line">
+                        <button id="reset" title="重置缩放" aria-label="重置缩放"><i class="bi bi-arrows-fullscreen"></i></button>
+                        <button id="download" title="下载当前图表 CSV" aria-label="下载当前图表 CSV"><i class="bi bi-download"></i></button>
+                        <button id="cancel-edit" hidden>取消编辑</button>
+                        <button class="ee-primary" id="pin"><i class="bi bi-plus-lg"></i> 添加到看板</button>
+                    </div>
+                </div>
+                <form id="controls">
+                    <div class="ee-source-row">
+                        <label>数据表<select id="mode" aria-describedby="table-hint"></select></label>
+                        <label>图例分组<select id="legend-by"></select></label>
+                        <button type="button" id="toggle-colors" aria-expanded="false" aria-controls="palette">
+                            <span id="color-preview" aria-hidden="true"></span>调整颜色
+                        </button>
+                        <span id="table-hint" class="ee-muted"></span>
+                    </div>
+                    <div id="palette" hidden>
+                        <div id="color-list"></div>
+                        <button type="button" class="ee-link" id="reset-colors">恢复默认配色</button>
+                    </div>
+                    <label>X 轴<select id="x"></select></label>
+                    <label>轴类型<select id="x-type"><option value="auto">自动</option><option value="value">连续</option><option value="category">分类</option></select></label>
+                    <label>分类顺序<select id="x-order"><option value="original">数据顺序</option><option value="asc">升序</option><option value="desc">降序</option></select></label>
+                    <label>左 Y 轴<select id="y"></select></label>
+                    <label>右 Y 轴<select id="right"></select></label>
+                    <label>图表类型<select id="kind"><option value="line">折线图</option><option value="scatter">散点图</option><option value="bar">柱状图</option><option value="latest">末值表</option></select></label>
+                    <div id="cycle-range">圈次范围<div class="ee-range"><input id="start" type="number" min="1" max="300" placeholder="起始" aria-label="起始圈次"> – <input id="end" type="number" min="1" max="300" placeholder="最新" aria-label="结束圈次"></div></div>
+                    <label id="cap-filter" hidden>测试阶段
+                        <select id="cap-phase">
+                            <option value="all">全部阶段</option><option value="activation">活化预处理</option><option value="capacity">容量测试</option>
+                        </select>
+                    </label>
+                    <div id="dcir-filter" hidden>测试条件
+                        <div class="ee-range">
+                            <select id="dcir-fixed" aria-label="固定条件"><option value="latest">固定圈次</option><option value="soc">固定 SOC</option></select>
+                            <input type="number" id="test-cycle" min="1" max="300" placeholder="最新圈" aria-label="测试圈次" title="1–300，留空跟随最新圈">
+                            <select id="soc" aria-label="固定 SOC 值" hidden></select>
+                        </div>
+                    </div>
+                    <details id="bounds">
+                        <summary>坐标轴范围 · 手动输入</summary>
+                        <div class="ee-bounds">
+                            <div>X 轴<div class="ee-range"><input id="xMin" type="number" step="any" placeholder="下限 · 自动" aria-label="X 轴下限"> – <input id="xMax" type="number" step="any" placeholder="上限 · 自动" aria-label="X 轴上限"></div></div>
+                            <div>左 Y 轴<div class="ee-range"><input id="yMin" type="number" step="any" placeholder="下限 · 自动" aria-label="左轴下限"> – <input id="yMax" type="number" step="any" placeholder="上限 · 自动" aria-label="左轴上限"></div></div>
+                            <div>右 Y 轴<div class="ee-range"><input id="rightMin" type="number" step="any" placeholder="下限 · 自动" aria-label="右轴下限"> – <input id="rightMax" type="number" step="any" placeholder="上限 · 自动" aria-label="右轴上限"></div></div>
+                            <button type="button" id="auto-scale">恢复自动</button>
+                        </div>
+                    </details>
+                </form>
+                <div class="ee-gestures" id="gestures">
+                    <span><i class="bi bi-bounding-box"></i> 拖框放大 XY</span><span>Shift + 拖动仅 X</span><span>Alt + 拖动仅 Y</span>
+                    <span>滚轮缩放</span><span>右键平移</span><span>双击复原</span>
+                </div>
+                <div id="plot" class="ee-plot"></div>
+                <div id="plot-note" class="ee-note" role="status"></div>
+            </section>
+            <details><summary>指标与数据口径</summary>
+                <p>四张表均为模拟数据。Raw Data 和 Cycle 覆盖 1–300 圈。CAP 为循环前的独立测试。DCIR 可选择测试圈次，留空时使用最新圈。</p>
+                <p>克容量 = 放电容量 ÷ 活性物质量。库仑效率 = 同圈放电容量 ÷ 充电容量。容量保持率以第 1 圈放电容量为基准，筛选圈次不改变基准。缺少测量值或分母为零时留空。</p>
+                <p>图例分组决定曲线颜色，每颗电芯单独绘制。相同描述合为一组，缺少描述时显示对应编号。点击图例可隐藏或显示整组曲线。</p>
+                <p>Cycle 中的直流内阻取自同圈 50% SOC 的模拟值。原始采样按累计测试时间排序。虚线代表右轴。拖动底部和两侧的滑块可分别调整 X 轴和左右 Y 轴，也可在「坐标轴范围」中输入上下限。</p>
+            </details>
+        </div>
+        <section id="dashboard" hidden>
+            <div class="ee-line ee-board-controls">
+                <div class="ee-line">
+                    <select id="board" aria-label="切换看板"></select>
+                    <button id="rename">重命名</button>
+                    <button id="delete-board">删除</button>
+                    <button id="new-board">新建看板</button>
+                    <button id="share-board" hidden><i class="bi bi-link-45deg"></i> <span>分享链接</span></button>
+                </div>
+                <div class="ee-line">
+                    <span class="ee-muted" id="board-scope"><i class="bi bi-link-45deg"></i> 所有图表共用已选电芯<span id="board-size"></span></span>
+                    <button class="ee-primary" id="add"><i class="bi bi-plus-lg"></i> 添加图表</button>
+                </div>
+            </div>
+            <div id="cards"></div>
+        </section>
+    </div>
+    <dialog id="share-dialog" aria-labelledby="share-heading">
+        <form method="dialog">
+            <h2 id="share-heading">分享看板快照</h2>
+            <strong id="share-name"></strong>
+            <p>每次生成独立链接，固定当前电芯、图表和布局。修改或删除原看板不会影响快照。刷新快照可获取最新数据。</p>
+            <p>任何持有链接的人都可免登录查看并下载 CSV。链接生成后无法撤回。</p>
+            <p id="share-local" hidden>本地链接仅能在这台电脑打开，可在无痕窗口试用。</p>
+            <input id="share-url" aria-label="看板链接" readonly hidden>
+            <a id="share-open" target="_blank" rel="noopener noreferrer" hidden>在新标签页查看 ↗</a>
+            <p id="share-status" role="status"></p>
+            <footer>
+                <button>关闭</button>
+                <button type="button" class="ee-primary" id="share-copy">生成并复制链接</button>
+            </footer>
+        </form>
+    </dialog>
+    <dialog id="editor" aria-labelledby="editor-heading">
+        <form id="edit-form">
+            <h2 id="editor-heading"></h2>
+            <label>图表名称<input id="chart-name" maxlength="80"></label>
+            <label>目标看板<select id="target"></select></label>
+            <p id="pin-info"></p>
+            <label>看板名称<input id="board-name" maxlength="80"></label>
+            <p id="confirm-text"></p><p role="alert"></p>
+            <footer><button type="button" data-cancel>取消</button><button class="ee-primary" id="confirm">保存</button></footer>
+        </form>
+    </dialog>
+</main>
+
+{% endblock %}
+{% block extra_js %}
+<script defer src="{% static 'vendor/echarts/echarts.min.js' %}"></script>
+<script type="module" src="{% static 'app/js/electrical.js' %}"></script>
+{% endblock %}
