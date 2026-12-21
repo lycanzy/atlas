@@ -6,6 +6,8 @@ Bug 修复条目统一以 `[bug fix]` 标记，并说明具体问题及修复后
 
 ## [Unreleased]
 
+## [v0.1.11-alpha] - 2026-12-21
+
 ### 新增
 
 - Electrical Data Explorer（EDE，电测分析）可从顶部导航或实验详情的电芯条码进入。支持按项目、实验、步骤和条码搜索、整组勾选，已选电芯按层级展示。Atlas 电芯沿用现有项目访问权限。
@@ -18,6 +20,11 @@ Bug 修复条目统一以 `[bug fix]` 标记，并说明具体问题及修复后
 - 当前版本读取 Atlas 电芯目录及元数据，四类曲线和 CSV 电测数值均为模拟数据，尚未接入实测 SQL 数据源。
 - 新增 ElectricalBoardSet、ElectricalBoardSnapshot 两个模型及 0059、0060 迁移，公开版基于 0058_step_sample_usage。新增 5 条路由、2 个页面、9 个 JS 模块、独立样式和本地 Apache ECharts 6.0.0。无侧栏页面改用仓库内的前端依赖。
 - 公司分支请按 [EDE 文件清单、迁移适配与验收指南](docs/ede-integration.md) 移植完整功能提交，依次执行 migrate、collectstatic 并更新服务。自动发布提交仅整理日志。
+
+
+### 提交记录
+
+- Add Electrical Data Explorer, account dashboards and shareable snapshots
 
 ## [v0.1.10-alpha] - 2026-12-06
 
